@@ -1,0 +1,312 @@
+/*
+ * PostgreSQL language parser plugin.
+ * J.S. Hildebrand (c) 2026
+ */
+import org.flowdigger.gradle.antlr.XmlAstGradleTask
+
+plugins {
+    id 'java'
+    id 'antlr'
+    id 'java-gradle-plugin'
+    id 'jacoco'
+    id 'org.flowdigger.antlr' version '1.0.3'
+    id 'org.flowdigger.maven-publish'
+    id 'checkstyle'
+    id 'org.owasp.dependencycheck' version '13.0.0'
+    id 'org.flowdigger.dependency-check'
+    id 'com.github.spotbugs' version '6.1.0'
+    id 'org.sonarqube' version '6.0.1.5171'
+}
+
+group = 'org.flowdigger.gradle'
+version = '1.0.0'
+
+checkstyle {
+    toolVersion = '10.26.1'
+    configFile = file('checkstyle.xml')
+}
+
+ext {
+    spotbugsEngineVersion = '4.8.6'
+    findSecBugsVersion = '1.13.0'
+}
+
+gradlePlugin {
+    website = 'https://github.com/flowdigger/gradle-antlr-pgsql-plugin'
+    vcsUrl = 'https://github.com/flowdigger/gradle-antlr-pgsql-plugin'
+    plugins {
+        xmlAstPgsql {
+            id = 'org.flowdigger.antlr.pgsql'
+            implementationClass = 'org.flowdigger.gradle.antlr.XmlAstPgsqlPlugin'
+            displayName = 'Gradle ANTLR PostgreSQL Plugin'
+            description = 'Preconfigured XML AST task support for PostgreSQL grammar parsing.'
+            tags.set(['antlr', 'xml', 'ast', 'pgsql'])
+        }
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+    withJavadocJar()
+}
+
+repositories {
+    mavenCentral()
+    mavenLocal()
+}
+
+dependencies {
+    implementation("org.flowdigger.gradle:gradle-antlr-plugin:1.0.3")
+    implementation 'org.antlr:antlr4-runtime:4.13.2'
+
+    antlr 'org.antlr:antlr4:4.13.2'
+
+    testImplementation gradleTestKit()
+    testImplementation 'junit:junit:4.13.2'
+    spotbugsPlugins "com.h3xstream.findsecbugs:findsecbugs-plugin:${findSecBugsVersion}"
+}
+
+publishing {
+    publications.withType(MavenPublication).configureEach {
+        pom {
+            name = 'Gradle ANTLR PostgreSQL Plugin'
+            description = 'Gradle plugin for XML AST conversion of PostgreSQL sources'
+            url = 'https://github.com/flowdigger/gradle-antlr-pgsql-plugin'
+
+            licenses {
+                license {
+                    name = 'MIT License'
+                    url = 'https://opensource.org/licenses/MIT'
+                }
+            }
+
+            developers {
+                developer {
+                    id = 'flowdigger'
+                    name = 'Flowdigger'
+                }
+            }
+
+            scm {
+                connection = 'scm:git:https://github.com/flowdigger/gradle-antlr-pgsql-plugin.git'
+                developerConnection = 'scm:git:ssh://git@github.com/flowdigger/gradle-antlr-pgsql-plugin.git'
+                url = 'https://github.com/flowdigger/gradle-antlr-pgsql-plugin'
+            }
+        }
+    }
+
+}
+
+spotbugs {
+    toolVersion = spotbugsEngineVersion
+    ignoreFailures = false
+    effort = com.github.spotbugs.snom.Effort.valueOf('DEFAULT')
+    reportLevel = com.github.spotbugs.snom.Confidence.valueOf('MEDIUM')
+}
+
+tasks.withType(com.github.spotbugs.snom.SpotBugsTask).configureEach {
+    reports {
+        html.required = true
+        xml.required = false
+    }
+}
+
+tasks.matching { it.name == 'spotbugsTest' }.configureEach {
+    enabled = false
+}
+
+sonar {
+    properties {
+        property 'sonar.projectKey', 'gradle-antlr-pgsql-plugin'
+        property 'sonar.projectName', 'Gradle ANTLR PostgreSQL Plugin'
+        property 'sonar.sourceEncoding', 'UTF-8'
+        property 'sonar.java.source', '21'
+    }
+}
+
+def grammarDir = file('src/main/antlr/org/flowdigger/parsers')
+def antlrOutputDir = file("$buildDir/antlr-generated")
+def antlrPackage = 'org.flowdigger.parsers'
+
+tasks.register('generateLexerSources', JavaExec) {
+    group = 'build'
+    description = 'Generate ANTLR lexer sources for PostgreSQL grammar.'
+    classpath = configurations.antlr
+    mainClass = 'org.antlr.v4.Tool'
+    inputs.files(fileTree(grammarDir) { include '*Lexer.g4' })
+    outputs.dir(antlrOutputDir)
+    doFirst {
+        antlrOutputDir.mkdirs()
+    }
+    args '-listener', '-no-visitor', '-package', antlrPackage, '-o', antlrOutputDir.absolutePath,
+            new File(grammarDir, 'PostgreSQLLexer.g4').absolutePath
+}
+
+tasks.register('generateParserSources', JavaExec) {
+    group = 'build'
+    description = 'Generate ANTLR parser/listener sources after lexer token files are available.'
+    dependsOn tasks.named('generateLexerSources')
+    classpath = configurations.antlr
+    mainClass = 'org.antlr.v4.Tool'
+    inputs.files(fileTree(grammarDir) { include '*Parser.g4'; include '*Lexer.g4' })
+    outputs.dir(antlrOutputDir)
+    doFirst {
+        antlrOutputDir.mkdirs()
+    }
+    args '-listener', '-no-visitor', '-package', antlrPackage,
+            '-lib', antlrOutputDir.absolutePath, '-o', antlrOutputDir.absolutePath,
+            new File(grammarDir, 'PostgreSQLParser.g4').absolutePath
+}
+
+tasks.named('compileJava') {
+    dependsOn tasks.named('generateParserSources')
+    source += fileTree("$buildDir/generated-src/antlr/main")
+}
+
+tasks.register('compileAntlrSources', JavaCompile) {
+    group = 'build'
+    description = 'Compile ANTLR-generated Java sources.'
+    dependsOn tasks.named('generateParserSources')
+    source = fileTree(dir: antlrOutputDir, include: '**/*.java')
+    classpath = configurations.antlr
+    destinationDirectory.set(file("$buildDir/classes/java/antlr"))
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs += ["$buildDir/generated-src/antlr/main"]
+        }
+        resources {
+            srcDir 'src/main/antlr'
+            include '**/*.g4'
+        }
+    }
+}
+
+tasks.named('jar', org.gradle.api.tasks.bundling.Jar) {
+    dependsOn tasks.named('compileAntlrSources')
+    from("$buildDir/classes/java/antlr") {
+        include '**/*.class'
+        into ''
+    }
+}
+
+tasks.named('sourcesJar', org.gradle.api.tasks.bundling.Jar) {
+    duplicatesStrategy = org.gradle.api.file.DuplicatesStrategy.EXCLUDE
+}
+
+tasks.withType(Test).configureEach {
+    useJUnit()
+}
+
+jacoco {
+    toolVersion = '0.8.12'
+}
+
+tasks.named('test') {
+    classpath += files("$buildDir/classes/java/antlr")
+    finalizedBy tasks.named('jacocoTestReport')
+}
+
+tasks.named('compileTestJava') {
+    dependsOn tasks.named('compileAntlrSources')
+    classpath += files("$buildDir/classes/java/antlr")
+}
+
+tasks.named('pluginUnderTestMetadata') {
+    dependsOn tasks.named('compileAntlrSources')
+    pluginClasspath.from(files("$buildDir/classes/java/antlr"))
+}
+
+tasks.named('jacocoTestReport') {
+    dependsOn tasks.named('test')
+    classDirectories.setFrom(files(sourceSets.main.output.classesDirs))
+    sourceDirectories.setFrom(files(sourceSets.main.allSource.srcDirs))
+    reports {
+        xml.required = true
+        html.required = true
+        csv.required = false
+    }
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+    dependsOn tasks.named('jacocoTestReport')
+    classDirectories.setFrom(files(sourceSets.main.output.classesDirs))
+    sourceDirectories.setFrom(files(sourceSets.main.allSource.srcDirs))
+    violationRules {
+        rule {
+            element = 'BUNDLE'
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.20
+            }
+        }
+    }
+}
+
+tasks.register('coverage') {
+    group = 'verification'
+    description = 'Runs tests, generates JaCoCo report, and verifies minimum coverage threshold.'
+    dependsOn tasks.named('jacocoTestCoverageVerification')
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('jacocoTestCoverageVerification')
+}
+
+tasks.register('verifyGrammarSources') {
+    group = 'verification'
+    description = 'Checks that PostgreSQL grammar source files are present.'
+    def required = [
+            'src/main/antlr/org/flowdigger/parsers/PostgreSQLLexer.g4',
+            'src/main/antlr/org/flowdigger/parsers/PostgreSQLParser.g4'
+    ]
+    def requiredFiles = required.collect { file(it) }
+    inputs.files(requiredFiles)
+    doLast {
+        requiredFiles.each { f ->
+            if (!f.isFile()) {
+                throw new GradleException("Missing required grammar file: ${f.path}")
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyGrammarSources')
+}
+
+def configureXmlAstTask = { XmlAstGradleTask t, String sourcePath, String outputDirName, String taskDescription ->
+    t.group = 'verification'
+    t.description = taskDescription
+    t.compression = true
+    t.dependsOn tasks.named('compileAntlrSources')
+    t.sourceDirectory.set(layout.projectDirectory.dir(sourcePath))
+    t.destinationDirectory.set(layout.buildDirectory.dir("xmlast-samples/${outputDirName}"))
+    t.parserClassName.set('org.flowdigger.parsers.PostgreSQLParser')
+    t.lexerClassName.set('org.flowdigger.parsers.PostgreSQLLexer')
+    t.startRule.set('root')
+    t.includes.set(['**/*.sql'])
+    t.targetExtension.set('.xml')
+    t.continueOnError.set(false)
+    t.runtimeClasspath.from(configurations.runtimeClasspath, configurations.antlr, files("$buildDir/classes/java/antlr"))
+}
+
+tasks.named('xmlast', XmlAstGradleTask) {
+    dependsOn tasks.named('xml-ast-pgsql')
+    onlyIf { false }
+}
+
+tasks.register('xml-ast-pgsql', XmlAstGradleTask) {
+    configureXmlAstTask(delegate, 'src/test/resources/pgsql', 'pgsql',
+            'Parses PostgreSQL samples to XML AST for grammar validation.')
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('xmlast')
+}

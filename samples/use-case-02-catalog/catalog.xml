@@ -1,0 +1,7 @@
+<catalog>
+  <grammar
+      name="pgsql"
+      parser="org.flowdigger.parsers.PostgreSQLParser"
+      lexer="org.flowdigger.parsers.PostgreSQLLexer"
+      start-rule="root"/>
+</catalog>
